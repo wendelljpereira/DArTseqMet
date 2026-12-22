@@ -29,6 +29,9 @@ test_using_unknown_genes_performed_on_A17_only/*
 *.fq
 *.FASTQ
 *.bt2
+*.bt2l
+__pycache__/
+mapping/bowtie2_index/
 *.fa
 *.bed
 *.sam
