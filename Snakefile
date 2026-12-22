@@ -400,59 +400,61 @@ rule sampled_site_position_part_2:
         """
 
 
+def model_parameters(model):
+    return dict(grouping=",".join(GROUPING), mspi=",".join(MSPI), min_msp_mode=MODE,
+                min_msp=model["min_msp"], fdr=model["fdr"], log_fold_change=model["log_fold_change"])
+
+
+MODEL_INPUTS = dict(positive=POSITIVE, counts=f"{COUNTS}.csv", io="workflow_io.R",
+                    min_msp_script="filter_min_msp.R", groups_script="run_group_models.R")
+
+
 rule executes_edgeR:
     input:
-        expand("true_sites/{output_bigger_than_0}.txt", output_bigger_than_0=config["marks_with_msp_outputs"]),
-        expand("{methylatio_site_output}.csv", methylatio_site_output=config["sampled_site_position"])[2],
-        min_msp_script="filter_min_msp.R"
+        **MODEL_INPUTS
     params:
-        min_msp_mode=MODE,
-        samples_from_ms_insenstive=expand("{samples_from_ms_insenstive}", samples_from_ms_insenstive=config["samples_from_ms_insenstive"]),
-        Grouping_var=expand("{Grouping_var}", Grouping_var=config["Grouping_var"]),
-        prefix=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["prefix"]),
-        min_msp=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["min_msp"]),
-        fdr=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["fdr"]),
-        log_fold_change=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["log_fold_change"]),
+        **model_parameters(EDGE)
     output:
-        expand("{prefix_edgeR}_DE_marks.txt", prefix_edgeR=config["edgeR_with_DArTCounts_params"]["prefix"], groups=config["edgeR_with_DArTCounts_params"]),
+        EDGE_HITS
+    log: "logs/executes_edgeR.log"
     script:
         "new_edgeR_with_DArTCounts.R"
 
+
 rule executes_DEseq2:
     input:
-        expand("true_sites/{output_bigger_than_0}.txt", output_bigger_than_0=config["marks_with_msp_outputs"]),
-        expand("{methylatio_site_output}.csv", methylatio_site_output=config["sampled_site_position"])[2],
-        min_msp_script="filter_min_msp.R"
+        **MODEL_INPUTS
     params:
-        min_msp_mode=MODE,
-        samples_from_ms_insenstive=expand("{samples_from_ms_insenstive}", samples_from_ms_insenstive=config["samples_from_ms_insenstive"]),
-        Grouping_var=expand("{Grouping_var}", Grouping_var=config["Grouping_var"]),
-        prefix=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["prefix"]),
-        min_msp=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["min_msp"]),
-        fdr=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["fdr"]),
-        log_fold_change=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["log_fold_change"]),
+        **model_parameters(DESEQ)
     output:
-        expand("{prefix_deseq}_DE_marks.txt", prefix_deseq=config["DEseq2_with_DArTCounts_params"]["prefix"])
+        DESEQ_HITS
+    log: "logs/executes_DEseq2.log"
     script:
         "new_deseq2_with_DArTCounts.R"
 
+
 rule compares_edgeR_and_DEseq2:
     input:
-        expand("{prefix_edgeR}_DE_marks.txt", prefix_edgeR=config["edgeR_with_DArTCounts_params"]["prefix"]),
-        expand("{prefix_deseq}_DE_marks.txt", prefix_deseq=config["DEseq2_with_DArTCounts_params"]["prefix"]),
-        expand("position_of_the_sampled_sites/{methylatio_site_output}_merged.bed", methylatio_site_output=config["sampled_site_position"])[1]
+        edge=EDGE_HITS,
+        deseq=DESEQ_HITS,
+        sites=MERGED,
+        io="workflow_io.R"
     output:
-        expand("compares_edgeR_and_DEseq2/{edger_vs_deseq2}", edger_vs_deseq2=config["edger_vs_deseq2_output"])[0],
-        expand("compares_edgeR_and_DEseq2/{edger_vs_deseq2}", edger_vs_deseq2=config["edger_vs_deseq2_output"])[1],
-        expand("images/compares_edgeR_and_DEseq2/{edger_vs_deseq2}", edger_vs_deseq2=config["edger_vs_deseq2_output"])[2]
+        fragments=CONSENSUS[0],
+        sites=CONSENSUS[1],
+        plot=f"images/{CONSENSUS[2]}"
+    log: "logs/compares_edgeR_and_DEseq2.log"
     script:
         "edger_vs_deseq2.R"
 
+
 rule generated_bed_file_of_DNA_methylations:
     input:
-        expand("position_of_the_sampled_sites/{methylatio_site_output}_merged.bed", methylatio_site_output=config["sampled_site_position"])[1],
-        expand("compares_edgeR_and_DEseq2/{edger_vs_deseq2}", edger_vs_deseq2=config["edger_vs_deseq2_output"])[1]
+        sites=MERGED,
+        consensus=CONSENSUS[1],
+        io="workflow_io.R"
     output:
-        expand("methylated_sites/{generated_bed_file_of_DNA_methylations}", generated_bed_file_of_DNA_methylations=config["generated_bed_file_of_DNA_methylations"])
+        FINAL
+    log: "logs/generated_bed_file_of_DNA_methylations.log"
     script:
         "generated_bed_file_of_DNA_methylations.R"
