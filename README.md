@@ -4,9 +4,25 @@
 
 # Computational protocol for the analysis of DArTseqMet data.
 
+> [!WARNING]
+> **Post-publication changes based on AI review**
+>
+> The code has changed since publication. All updates in this maintenance revision are based on an AI-assisted review. Treat the revised code and its results with caution. Validate them independently before scientific use.
+>
+> Changes to filtering can affect which sites are tested and reported. Record the commit and configuration used for each analysis.
+
 This repository contains the source code necessary to analyze DArTseqMet data, a restriction enzyme genome reduction technique capable of identifying the DNA methylations in a sample on a genome-wide scale.
 
-The method shown here is described in the paper ["A cost-effective approach to DNA methylation detection by Methyl Sensitive DArT sequencing."](https://doi.org/10.6084/m9.figshare.10305431). Later, the same approach was used to investigate DNA methylation in clones of _Eucalyptus grandis_ grown in contrasting environments, as described in the paper ["Patterns of DNA methylation changes in elite Eucalyptus clones across contrasting environments"](https://doi.org/10.1016/j.foreco.2020.118319).
+## Reproducing published work
+
+The [2023 computational protocol](https://doi.org/10.1007/978-1-0716-3024-2_3) links to this repository. The [September 2022 snapshot](https://github.com/wendelljpereira/DArTseqMet/tree/e271c05e6c1cf89d2c0bd7f8d23fea246ee2a935) preserves the code immediately before this review.
+
+For the two earlier studies, use the corresponding analysis code and data.
+
+| Study | Analysis code | Data |
+| --- | --- | --- |
+| [MS-DArT-seq method and validation (2020)](https://doi.org/10.1371/journal.pone.0233800) | [ms-dart-seq](https://github.com/wendelljpereira/ms-dart-seq/tree/b95089170a664c9a992655c8e546f441cbff1fdc) | [Figshare](https://doi.org/10.6084/m9.figshare.10305431) |
+| [Eucalyptus clones across environments (2020)](https://doi.org/10.1016/j.foreco.2020.118319) | [techs_ms_dart_seq](https://github.com/wendelljpereira/techs_ms_dart_seq/tree/798808c31a7f0b476f8e96a6d6048e84b2a93c70) | [Figshare](https://doi.org/10.6084/m9.figshare.11782203) |
 
 ## Installation
 
