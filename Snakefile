@@ -264,155 +264,141 @@ rule bam_to_bed:
 
 rule find_the_find_methylation_sites_position:
     input:
-        expand("{reference_genome}", reference_genome=config["reference_genome"]),
-        expand("{restriction_site_sequences}", restriction_site_sequences=config["restriction_site_sequences"])
+        reference=config["reference_genome"],
+        enzymes=config["restriction_site_sequences"],
+        io="workflow_io.R"
     output:
-       expand("{position_of_RE_sites}", position_of_RE_sites=config["position_of_RE_sites"])
-    shell:
-        "Rscript finding_restriction_site_2.0.R --out1 {output[0]} {input[0]} {input[1]}"
+        SITES
+    log: "logs/find_the_find_methylation_sites_position.log"
+    script:
+        "finding_restriction_site_2.0.R"
+
 
 rule defines_the_position_of_sampled_sites:
     input:
-        expand("bed_files/{bed_name}", bed_name=config["bam_to_bed"]["bed_name"]),
-        expand("{position_of_RE_sites}", position_of_RE_sites=config["position_of_RE_sites"])
+        READ_BED, SITES
     output:
-        expand("sample_sites_generation/{defines_the_position_of_sampled_sites}", defines_the_position_of_sampled_sites=config["defines_the_position_of_sampled_sites"])
+        CLUSTERS
+    log: "logs/defines_the_position_of_sampled_sites.log"
     shell:
-        """
+        "exec 2> {log:q}; "
+        "LC_ALL=C sort -k1,1 -k2,2n -k3,3n {input:q} | bedtools cluster -d -1 -s -i - > {output:q}"
 
-            cat {input[0]} {input[1]} > bed_files/enz_sites_sample_reads.bed
-
-            bedtools sort -i bed_files/enz_sites_sample_reads.bed > bed_files/tmp.bed
-
-            mv bed_files/tmp.bed sample_sites_generation/enz_sites_sample_reads.bed
-
-            bedtools cluster -d -1 -s -i sample_sites_generation/enz_sites_sample_reads.bed > {output[0]}
-
-            Rscript split_clusters.R --out1 {output[1]} {output[0]}
-
-        """
 
 rule finds_unique_positions:
     input:
-        expand("sample_sites_generation/{defines_the_position_of_sampled_sites}", defines_the_position_of_sampled_sites=config["defines_the_position_of_sampled_sites"])[1]
+        clusters=CLUSTERS,
+        program="find_unique_positions.py"
     output:
-        expand("multiple_bed/{finds_unique_positions}", finds_unique_positions=config["finds_unique_positions"])[0:2],
-        expand("bed_files/{finds_unique_positions}", finds_unique_positions=config["finds_unique_positions"])[2]
+        good=f"multiple_bed/{WITH_PST}",
+        inferred=f"multiple_bed/{WITHOUT_PST}",
+        bed=TAG_BED
+    log: "logs/finds_unique_positions.log"
     shell:
+        r"""
+        exec 2> {log:q}
+        python {input.program:q} {input.clusters:q} {output.good:q} {output.inferred:q}
+        LC_ALL=C sort -k1,1 -k2,2n -k3,3n {output.good:q} {output.inferred:q} |
+            bedtools cluster -d -1 -s -i - |
+            LC_ALL=C sort -k1,1 -k2,2n -k3,3n |
+            awk 'BEGIN{{OFS="\t"}} {{print $1,$2,$3,"MS-DArT_site_"NR,$5,$6,$8}}' > {output.bed:q}
         """
 
-            cd multiple_bed
-            rm -rf ./clusters_without_pstI/
-            rm -rf ./good_clusters/
-
-            awk '{{print >> $7; close($7)}}' ./../{input[0]} 
-
-            Rscript ./../find_unique_positions_from_splited_clusters.R
-
-            cd good_clusters/
-
-            ls |  while read filename;  do cat $filename;  done >./../good_clusters.bed
-
-            cd ..
-
-            cd clusters_without_pstI
-
-            ls |  while read filename;  do cat $filename;  done >./../clusters_without_pstI.bed
-
-            cd ./../../
-
-            cat {output[0]} {output[1]} > {output[2]}
-
-            bedtools sort -i {output[2]} > temp.bed
-            mv temp.bed {output[2]}
-
-            bedtools cluster -d -1 -s -i bed_files/msdartseq_positions.bed > bed_files/tmp.bed
-            mv bed_files/tmp.bed bed_files/msdartseq_positions.bed
-
-            bedtools sort -i {output[2]} > temp.bed
-            mv temp.bed {output[2]}
-
-            awk 'BEGIN{{OFS="\t"}}; {{name="MS-DArT_site_"NR; print $1,$2,$3,name,$5,$6,$8}}' {output[2]} > temp.bed
-            mv temp.bed {output[2]}
-        """
 
 rule prepare_featureCounts_input:
     input:
-        expand("bed_files/{finds_unique_positions}", finds_unique_positions=config["finds_unique_positions"])[2]
+        TAG_BED
     output:
-        expand("bed_files/{finds_unique_positions}", finds_unique_positions=config["featurecounts"])[0]
+        SAF
+    log: "logs/prepare_featureCounts_input.log"
     shell:
+        r"""
+        exec 2> {log:q}
+        awk 'BEGIN{{OFS="\t"; print "GeneID","Chr","Start","End","Strand"}}
+             {{print $4,$1,$2+1,$3,$6}}' {input:q} > {output:q}
         """
-        awk 'BEGIN{{OFS="\t"}}; {{print $4,$1,$2,$3,$6}}' {input[0]} > {output[0]}
-        """
+
 
 rule featureCounts:
     input:
-        expand("bed_files/{finds_unique_positions}", finds_unique_positions=config["featurecounts"])[0],
-        expand("mapping/{fastq}_combined.bam", fastq=config["fastq"])
-    threads: config["available_cores"]
+        annotation=SAF,
+        bams=expand(BAM, sample=SAMPLES)
     output:
-        expand("counts/{finds_unique_positions}.tst", finds_unique_positions=config["featurecounts"])[1]
+        counts=RAW,
+        summary=f"{RAW}.summary"
+    threads: min(CORES, 16)
+    log: "logs/featureCounts.log"
     shell:
+        r"""
+        exec 2> {log:q}
+        if [ "$(wc -l < {input.annotation:q})" -le 1 ]; then
+            echo "No countable tags. Check read mapping, reference and restriction sites." >&2
+            exit 1
+        fi
+        featureCounts -f -F SAF -s 1 -T {threads} -O -a {input.annotation:q} -o {output.counts:q} {input.bams:q}
         """
-        declare -a list_of_bams
-        list_of_bams=({input})
-        list_of_bams="${{list_of_bams[@]:1}}"
 
-        featureCounts -f -F SAF -R CORE -s 1 -T {threads} -O -a {input[0]} -o {output[0]} $list_of_bams
-
-        sed '1d' {output[0]} > tmp_counts
-        mv tmp_counts {output[0]}
-        """
 
 rule counts_correction:
     input:
-        expand("bed_files/{finds_unique_positions}", finds_unique_positions=config["finds_unique_positions"])[2],
-        expand("counts/{finds_unique_positions}.tst", finds_unique_positions=config["featurecounts"])[1]
+        bed=TAG_BED,
+        counts=RAW,
+        io="workflow_io.R"
     output:
-        expand("bed_files/{counts_correction}", counts_correction=config["counts_correction"])[0],
-        expand("counts/{counts_correction}", counts_correction=config["counts_correction"])[1]
-    shell:
-        "Rscript counts_correction.R --out1 {output[0]} --out2 {output[1]} {input[0]} {input[1]};"
+        bed=FIXED_BED,
+        counts=FIXED_COUNTS
+    log: "logs/counts_correction.log"
+    script:
+        "counts_correction.R"
+
 
 rule selects_true_counts:
     input:
-        expand("counts/{counts_correction}", counts_correction=config["counts_correction"])[1]
-    params:
-        samples_from_ms_insenstive=expand("{samples_from_ms_insenstive}", samples_from_ms_insenstive=config["samples_from_ms_insenstive"]),
+        counts=FIXED_COUNTS,
+        io="workflow_io.R"
     output:
-        expand("true_sites/{output_bigger_than_0}.txt", output_bigger_than_0=config["marks_with_msp_outputs"])
-    shell:
-        """
-        Rscript selects_true_counts.R --ms_insensitive_samples {params.samples_from_ms_insenstive} --out1 {output[0]} {input[0]}
-        """
+        POSITIVE
+    params:
+        mspi=",".join(MSPI)
+    log: "logs/selects_true_counts.log"
+    script:
+        "selects_true_counts.R"
+
 
 rule sampled_site_position:
     input:
-        expand("bed_files/{counts_correction}", counts_correction=config["counts_correction"])[0],
-        "enzymes_positions_of_RE_sites_sorted.bed",
-        expand("counts/{counts_correction}", counts_correction=config["counts_correction"])[1]
+        bed=FIXED_BED,
+        sites=SITES,
+        counts=FIXED_COUNTS,
+        io="workflow_io.R"
     output:
-        expand("position_of_the_sampled_sites/{methylatio_site_output}.bed", methylatio_site_output=config["sampled_site_position"])[0],
-        expand("position_of_the_sampled_sites/{methylatio_site_output}.bed", methylatio_site_output=config["sampled_site_position"])[1],
-        expand("{methylatio_site_output}.csv", methylatio_site_output=config["sampled_site_position"])[2]
-    shell:
-        "Rscript marks_closest_restriction_site_search.R --out1 {output[0]} --out2 {output[1]} --out3 {output[2]} {input[0]} {input[1]} {input[2]}"
+        fragments=FRAGMENTS,
+        targets=f"{TARGETS}.bed",
+        counts=f"{COUNTS}.csv"
+    log: "logs/sampled_site_position.log"
+    script:
+        "marks_closest_restriction_site_search.R"
+
 
 rule sampled_site_position_part_2:
     input:
-        expand("position_of_the_sampled_sites/{methylatio_site_output}.bed", methylatio_site_output=config["sampled_site_position"])[1]
+        f"{TARGETS}.bed"
     output:
-        expand("position_of_the_sampled_sites/{methylatio_site_output}_merged.tst", methylatio_site_output=config["sampled_site_position"])[1],
-        expand("position_of_the_sampled_sites/{methylatio_site_output}_merged.bed", methylatio_site_output=config["sampled_site_position"])[1]
+        table=f"{TARGETS}_merged.tst",
+        bed=MERGED
+    log: "logs/sampled_site_position_part_2.log"
     shell:
+        r"""
+        exec 2> {log:q}
+        if [ -s {input:q} ]; then
+            bedtools merge -d -1 -s -c 6,2,3,4 -o distinct,collapse,collapse,collapse \
+                -delim '|' -i {input:q} > {output.table:q}
+        else
+            : > {output.table:q}
+        fi
+        awk 'BEGIN{{OFS="\t"}} {{print $1,$2,$3,$7,0,$4}}' {output.table:q} > {output.bed:q}
         """
 
-        bedtools merge -d -1 -s -c 6,2,3,4 -o distinct,collapse,collapse,collapse -delim '|' -i {input[0]} > {output[0]}
-
-        awk 'BEGIN{{OFS=\"\t\"}}; {{print $1,$2,$3,$7,0,$4}}' {output[0]} > tempfile & mv tempfile {output[1]}
-
-        """
 
 rule executes_edgeR:
     input:
