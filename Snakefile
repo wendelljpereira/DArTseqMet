@@ -109,6 +109,7 @@ rule barcode_removing:
         quality=""
     threads: CORES
     log: "logs/barcode_removing/{sample}.log"
+    conda: "dartseqmet.yaml"
     shell: TRIM_COMMAND
 
 
@@ -123,6 +124,7 @@ rule trimmomatic_individual_libraries:
         quality="SLIDINGWINDOW:5:25"
     threads: CORES
     log: "logs/trimmomatic_individual_libraries/{sample}.log"
+    conda: "dartseqmet.yaml"
     shell: TRIM_COMMAND
 
 
@@ -133,6 +135,7 @@ rule fastqc:
         expand("fastqc_after_trimming/{sample}.without_barcodes_and_adapters_fastqc.{ext}",
                sample=SAMPLES, ext=["html", "zip"])
     log: "logs/fastqc.log"
+    conda: "dartseqmet.yaml"
     shell:
         "exec 2> {log:q}; "
         "fastqc --outdir fastqc_after_trimming {input:q}"
@@ -145,6 +148,7 @@ rule fastqc_individual_libraries:
         expand("fastqc_after_trimming/{sample}.without_barc_and_adapt_plus_qc_fastqc.{ext}",
                sample=SAMPLES, ext=["html", "zip"])
     log: "logs/fastqc_individual_libraries.log"
+    conda: "dartseqmet.yaml"
     shell:
         "exec 2> {log:q}; "
         "fastqc --outdir fastqc_after_trimming {input:q}"
@@ -156,6 +160,7 @@ rule combining_samples:
     output:
         config["combining_samples"]
     log: "logs/combining_samples.log"
+    conda: "dartseqmet.yaml"
     shell:
         "exec 2> {log:q}; "
         "cat {input:q} > {output:q}"
@@ -168,6 +173,7 @@ rule bowtie2_index:
         directory(INDEX)
     threads: CORES
     log: "logs/bowtie2_index.log"
+    conda: "dartseqmet.yaml"
     shell:
         "mkdir -p {output:q} && bowtie2-build -f --threads {threads} {input:q} {output:q}/ref > {log:q} 2>&1"
 
@@ -199,6 +205,7 @@ rule mapping:
         sam=expand("mapping/{name}.sam", name=MAPPING["sam"])
     threads: CORES
     log: "logs/mapping.log"
+    conda: "dartseqmet.yaml"
     shell: ALIGN_COMMAND
 
 
@@ -211,6 +218,7 @@ rule mapping_individual_libraries:
         sam=expand("mapping/{{sample}}{suffix}.sam", suffix=MAPPING["sam_samples"])
     threads: CORES
     log: "logs/mapping_individual_libraries/{sample}.log"
+    conda: "dartseqmet.yaml"
     shell: ALIGN_COMMAND
 
 
@@ -221,6 +229,7 @@ rule sort_unique_alignments:
         "mapping/{alignment}.single_map.bam"
     threads: CORES
     log: "logs/sort_unique_alignments/{alignment}.log"
+    conda: "dartseqmet.yaml"
     shell:
         "exec 2> {log:q}; "
         "samtools view -u -F 0x904 -e '!exists([XS])' {input:q} | "
@@ -234,6 +243,7 @@ rule merge_bam:
         POOL_BAM
     threads: CORES
     log: "logs/merge_bam.log"
+    conda: "dartseqmet.yaml"
     shell:
         "exec 2> {log:q}; "
         "samtools merge -@ {threads} -f {output:q} {input:q}"
@@ -246,6 +256,7 @@ rule merge_bam_individual_libraries:
         BAM
     threads: CORES
     log: "logs/merge_bam_individual_libraries/{sample}.log"
+    conda: "dartseqmet.yaml"
     shell:
         "exec 2> {log:q}; "
         "samtools merge -@ {threads} -f {output:q} {input:q}"
@@ -257,6 +268,7 @@ rule bam_to_bed:
     output:
         READ_BED
     log: "logs/bam_to_bed.log"
+    conda: "dartseqmet.yaml"
     shell:
         "exec 2> {log:q}; "
         r"""bedtools bamtobed -i {input:q} | awk 'BEGIN{{OFS="\t"}} {{$4="read_"$4; print}}' > {output:q}"""
@@ -270,6 +282,7 @@ rule find_the_find_methylation_sites_position:
     output:
         SITES
     log: "logs/find_the_find_methylation_sites_position.log"
+    conda: "dartseqmet.yaml"
     script:
         "finding_restriction_site_2.0.R"
 
@@ -280,6 +293,7 @@ rule defines_the_position_of_sampled_sites:
     output:
         CLUSTERS
     log: "logs/defines_the_position_of_sampled_sites.log"
+    conda: "dartseqmet.yaml"
     shell:
         "exec 2> {log:q}; "
         "LC_ALL=C sort -k1,1 -k2,2n -k3,3n {input:q} | bedtools cluster -d -1 -s -i - > {output:q}"
@@ -294,6 +308,7 @@ rule finds_unique_positions:
         inferred=f"multiple_bed/{WITHOUT_PST}",
         bed=TAG_BED
     log: "logs/finds_unique_positions.log"
+    conda: "dartseqmet.yaml"
     shell:
         r"""
         exec 2> {log:q}
@@ -311,6 +326,7 @@ rule prepare_featureCounts_input:
     output:
         SAF
     log: "logs/prepare_featureCounts_input.log"
+    conda: "dartseqmet.yaml"
     shell:
         r"""
         exec 2> {log:q}
@@ -328,6 +344,7 @@ rule featureCounts:
         summary=f"{RAW}.summary"
     threads: min(CORES, 16)
     log: "logs/featureCounts.log"
+    conda: "dartseqmet.yaml"
     shell:
         r"""
         exec 2> {log:q}
@@ -348,6 +365,7 @@ rule counts_correction:
         bed=FIXED_BED,
         counts=FIXED_COUNTS
     log: "logs/counts_correction.log"
+    conda: "dartseqmet.yaml"
     script:
         "counts_correction.R"
 
@@ -361,6 +379,7 @@ rule selects_true_counts:
     params:
         mspi=",".join(MSPI)
     log: "logs/selects_true_counts.log"
+    conda: "dartseqmet.yaml"
     script:
         "selects_true_counts.R"
 
@@ -376,6 +395,7 @@ rule sampled_site_position:
         targets=f"{TARGETS}.bed",
         counts=f"{COUNTS}.csv"
     log: "logs/sampled_site_position.log"
+    conda: "dartseqmet.yaml"
     script:
         "marks_closest_restriction_site_search.R"
 
@@ -387,6 +407,7 @@ rule sampled_site_position_part_2:
         table=f"{TARGETS}_merged.tst",
         bed=MERGED
     log: "logs/sampled_site_position_part_2.log"
+    conda: "dartseqmet.yaml"
     shell:
         r"""
         exec 2> {log:q}
@@ -417,6 +438,7 @@ rule executes_edgeR:
     output:
         EDGE_HITS
     log: "logs/executes_edgeR.log"
+    conda: "dartseqmet.yaml"
     script:
         "new_edgeR_with_DArTCounts.R"
 
@@ -429,6 +451,7 @@ rule executes_DEseq2:
     output:
         DESEQ_HITS
     log: "logs/executes_DEseq2.log"
+    conda: "dartseqmet.yaml"
     script:
         "new_deseq2_with_DArTCounts.R"
 
@@ -444,6 +467,7 @@ rule compares_edgeR_and_DEseq2:
         sites=CONSENSUS[1],
         plot=f"images/{CONSENSUS[2]}"
     log: "logs/compares_edgeR_and_DEseq2.log"
+    conda: "dartseqmet.yaml"
     script:
         "edger_vs_deseq2.R"
 
@@ -456,5 +480,6 @@ rule generated_bed_file_of_DNA_methylations:
     output:
         FINAL
     log: "logs/generated_bed_file_of_DNA_methylations.log"
+    conda: "dartseqmet.yaml"
     script:
         "generated_bed_file_of_DNA_methylations.R"
