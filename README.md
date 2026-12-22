@@ -110,6 +110,29 @@ R -e "install.packages('BiocManager', repos='http://cran.us.r-project.org'); lib
 
 Users need to adjust the config.yaml file to inform samples names and other parameters required for the analyses. Note that some files are required to be in a specific format. Files format and other restrictions are listed on the file config.yaml.
 
+### Minimum read count
+
+For each group in `Grouping_var`, edgeR and DESeq2 apply their own `min_msp` threshold (default 3) to the per-library counts before fitting their models. The top-level `min_msp_mode` setting in [config.yaml](config.yaml) controls which libraries contribute to the mean.
+
+| `min_msp_mode` | Eligibility rule |
+| --- | --- |
+| `mspi_only` (default) | Keep a tag if the mean of the MspI replicates in that group is at least `min_msp`. This follows the [original minimum-count filter](https://doi.org/10.1371/journal.pone.0233800.s011). |
+| `pooled` | Use the mean across all MspI and HpaII replicates in that group, weighting each library equally. This reproduces the September 2022 filtering rule. |
+
+Both modes retain **all MspI and HpaII libraries** in the statistical comparison. The preceding step still requires positive counts in every listed MspI library. The existing key `samples_from_ms_insenstive` identifies the MspI libraries.
+
+Low HpaII counts can be part of the methylation signal. For example, with MspI counts of 4, 4, 4 and HpaII counts of 0, 0, 0, the MspI mean is 4 and the pooled mean is 2. With a minimum of 3, only `mspi_only` passes this tag to the statistical tests. Passing this filter alone does not establish methylation.
+
+**Upgrading an existing configuration**
+
+Omitting `min_msp_mode` selects `mspi_only`. To retain the 2022 filter, add the following at the top level of your configuration.
+
+```yaml
+min_msp_mode: pooled
+```
+
+To check both modes on synthetic counts, run `Rscript --vanilla tests/test_min_msp.R` from the repository root. The test uses only base R.
+
 ### Executing the workflow
 
 After adjusting the config.yaml file, the execution of the workflow is as simple as running one command line.

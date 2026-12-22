@@ -1,5 +1,9 @@
 configfile: "config.yaml"
 
+min_msp_mode = config.get("min_msp_mode", "mspi_only")
+if min_msp_mode not in ("mspi_only", "pooled"):
+    raise ValueError("min_msp_mode must be 'mspi_only' or 'pooled'.")
+
 rule all:
     input:
         expand("methylated_sites/{generated_bed_file_of_DNA_methylations}", generated_bed_file_of_DNA_methylations=config["generated_bed_file_of_DNA_methylations"])
@@ -466,7 +470,9 @@ rule executes_edgeR:
     input:
         expand("true_sites/{output_bigger_than_0}.txt", output_bigger_than_0=config["marks_with_msp_outputs"]),
         expand("{methylatio_site_output}.csv", methylatio_site_output=config["sampled_site_position"])[2],
+        min_msp_script="filter_min_msp.R"
     params:
+        min_msp_mode=min_msp_mode,
         samples_from_ms_insenstive=expand("{samples_from_ms_insenstive}", samples_from_ms_insenstive=config["samples_from_ms_insenstive"]),
         Grouping_var=expand("{Grouping_var}", Grouping_var=config["Grouping_var"]),
         prefix=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["prefix"]),
@@ -481,8 +487,10 @@ rule executes_edgeR:
 rule executes_DEseq2:
     input:
         expand("true_sites/{output_bigger_than_0}.txt", output_bigger_than_0=config["marks_with_msp_outputs"]),
-        expand("{methylatio_site_output}.csv", methylatio_site_output=config["sampled_site_position"])[2]
+        expand("{methylatio_site_output}.csv", methylatio_site_output=config["sampled_site_position"])[2],
+        min_msp_script="filter_min_msp.R"
     params:
+        min_msp_mode=min_msp_mode,
         samples_from_ms_insenstive=expand("{samples_from_ms_insenstive}", samples_from_ms_insenstive=config["samples_from_ms_insenstive"]),
         Grouping_var=expand("{Grouping_var}", Grouping_var=config["Grouping_var"]),
         prefix=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["prefix"]),

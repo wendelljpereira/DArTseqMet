@@ -38,6 +38,10 @@ Grouping_var: "915871-adult_leaf,915800-adult_leaf,915824-adult_leaf,916197-adul
 
 samples_from_ms_insenstive: "916197,916199,916201,916198,916200,916202,916203,916204,916205"
 
+# Apply min_msp to the MspI replicates alone, or use "pooled" for the 2022
+# mean across all MspI and HpaII libraries. Both modes test both library types.
+min_msp_mode: "mspi_only"
+
 # Full path to reference genome. The reference genome must be in the FASTA format and ended with the extension ".fa", i.e., "genome.fa". The reference genome is expected to be softmasked to mark repetitive elements.
 
 reference_genome: "Egrandis_297_v2.0.softmasked.fa"

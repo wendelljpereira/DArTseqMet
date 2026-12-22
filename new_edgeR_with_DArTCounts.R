@@ -13,6 +13,8 @@ log_fc = as.numeric( snakemake@params[["log_fold_change"]] )
 prefix = snakemake@params[["prefix"]]
 number_of_tec_rep <- as.numeric( snakemake@params[["number_of_tec_rep"]] )
 min_msp = as.numeric(snakemake@params[["min_msp"]])
+source(snakemake@input[["min_msp_script"]])
+mspi_ids <- strsplit(snakemake@params[["samples_from_ms_insenstive"]], ",", fixed = TRUE)[[1]]
 
 data <- read.table(as.character(snakemake@input[2]),
                    header = T,
@@ -35,7 +37,7 @@ for( gn in groups_names ) {
     sample_names <- paste0("mapping/", unique(sample_names$sample), "_combined.bam")
     
     # Selects the name of the sample and tissue that should be used
-    clone <- data[, colnames(data) %in% sample_names ]
+    clone <- data[, colnames(data) %in% sample_names, drop = FALSE]
     clone <- as.data.frame(clone, row.names = marcas)
     
     intersect <- read.table(paste(snakemake@input[1]),
@@ -47,36 +49,15 @@ for( gn in groups_names ) {
     
     intersect <- as.character(intersect[, 1])
     
-    clone <- clone[rownames(clone) %in% intersect, ]
-    
-    # Filters by the minimum counts to be considerated as a true site
-    filtred_clone <- data.frame()
-    
-    for (i in 1:nrow(clone) ) {
-        
-        count_average <- clone[i, ]
-        if ( (sum(count_average[1, ]) / length(count_average)) >= min_msp ) {
-            
-            filtred_clone <- rbind(filtred_clone, clone[i, ])
-            
-        }
+    clone <- clone[rownames(clone) %in% intersect, , drop = FALSE]
+    filtered <- filter_min_msp(clone, mspi_ids, min_msp, snakemake@params[["min_msp_mode"]])
+    clone <- filtered$counts
+    if (nrow(clone) == 0L) {
+        stop("No sites remain after filtering group '", gn, "'. Check the input counts and min_msp.")
     }
-    
-    msp_10_sites <- as.data.frame( rownames(filtred_clone) )
-    clone <- filtred_clone
-    
-    samples_from_ms_insenstive <- strsplit(snakemake@params[["samples_from_ms_insenstive"]], split = ",")[[1]]
-    
-    groups <- data.frame( "samples" = colnames(clone) )
-    groups <- groups %>%
-        tidyr::separate(col = samples, into = c("a", "sample"), sep = "\\/") %>%
-        tidyr::separate(col = sample, into = c("sample", "b"), sep = "\\_") %>%
-        dplyr::select(sample)
-    
-    groups$group <- ifelse(groups$sample %in% samples_from_ms_insenstive, "ms", "hp" )
-    
+
     # Loads the processed data to edgeR object
-    data_edgeR <- DGEList(counts = clone, group = groups$group)
+    data_edgeR <- DGEList(counts = clone, group = filtered$group)
     
     # Determines the dispersion and save the values in a new file
     data_edgeR <- estimateDisp(data_edgeR)
