@@ -1,165 +1,266 @@
+import math
+import re
+
 configfile: "config.yaml"
 
-min_msp_mode = config.get("min_msp_mode", "mspi_only")
-if min_msp_mode not in ("mspi_only", "pooled"):
+CORES = config["available_cores"]
+if not isinstance(config["fastq"], list) or not isinstance(config["Grouping_var"], str):
+    raise ValueError("Use a list for fastq and a comma-separated string for Grouping_var.")
+if not isinstance(config["barcodes_files"], list) or not config["barcodes_files"]:
+    raise ValueError("barcodes_files must list at least one barcode table.")
+SAMPLES = [str(x) for x in config["fastq"]]
+GROUPING = [x.strip() for x in config["Grouping_var"].split(",")]
+MSPI = [x.strip() for x in str(config["samples_from_ms_insenstive"]).split(",")]
+MODE = config.get("min_msp_mode", "mspi_only")
+EDGE = config["edgeR_with_DArTCounts_params"]
+DESEQ = config["DEseq2_with_DArTCounts_params"]
+
+if type(CORES) is not int or CORES < 1:
+    raise ValueError("available_cores must be a positive integer.")
+if MODE not in ("mspi_only", "pooled"):
     raise ValueError("min_msp_mode must be 'mspi_only' or 'pooled'.")
+if not SAMPLES or len(set(SAMPLES)) != len(SAMPLES) or "all_reads" in SAMPLES:
+    raise ValueError("Use distinct sample IDs. 'all_reads' is reserved for pooled mapping.")
+if not all(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.]*", s) for s in SAMPLES):
+    raise ValueError("Use letters, numbers, underscores and internal dots in sample IDs.")
+if not all(re.fullmatch(r"[^-]+-[^-,\r\n\t]+", x) for x in GROUPING):
+    raise ValueError("Grouping_var must contain comma-separated sample-group pairs.")
+groups = {}
+for pair in GROUPING:
+    sample, group = pair.split("-")
+    if group != group.strip():
+        raise ValueError("Group names must not have leading or trailing whitespace.")
+    groups.setdefault(group, []).append(sample)
+if sorted(x.split("-")[0] for x in GROUPING) != sorted(SAMPLES):
+    raise ValueError("Grouping_var must assign every FASTQ ID exactly once.")
+if len(set(MSPI)) != len(MSPI) or not set(MSPI) <= set(SAMPLES):
+    raise ValueError("samples_from_ms_insenstive must list distinct FASTQ IDs.")
+for group, members in groups.items():
+    if not set(members).intersection(MSPI) or not set(members).difference(MSPI) or len(members) < 3:
+        raise ValueError(f"Group {group!r} needs MspI and HpaII with replication for dispersion estimation.")
+for model in (EDGE, DESEQ):
+    thresholds = (model["min_msp"], model["fdr"], model["log_fold_change"])
+    finite = all(type(value) in (int, float) and math.isfinite(value) for value in thresholds)
+    if not finite or model["min_msp"] < 0 or not 0 <= model["fdr"] <= 1:
+        raise ValueError("Use finite model thresholds, min_msp >= 0 and 0 <= fdr <= 1.")
+
+SAMPLE_PATTERN = "|".join(map(re.escape, SAMPLES))
+TRIM = "{sample}.without_barcodes_and_adapters.fq"
+QC_TRIM = "{sample}.without_barc_and_adapt_plus_qc.fq"
+MAPPING = config["mapping"]
+INDEX = "mapping/bowtie2_index"
+POOL_BAM = f"mapping/{config['combine_bam']}"
+BAM = "mapping/{sample}_combined.bam"
+READ_BED = f"bed_files/{config['bam_to_bed']['bed_name']}"
+SITES = config["position_of_RE_sites"]
+CLUSTERS = f"sample_sites_generation/{config['defines_the_position_of_sampled_sites'][0]}"
+WITH_PST, WITHOUT_PST, POSITIONS = config["finds_unique_positions"]
+TAG_BED = f"bed_files/{POSITIONS}"
+SAF = f"bed_files/{config['featurecounts'][0]}"
+RAW = f"counts/{config['featurecounts'][1]}.tst"
+FIXED_BED = f"bed_files/{config['counts_correction'][0]}"
+FIXED_COUNTS = f"counts/{config['counts_correction'][1]}"
+POSITIVE = f"true_sites/{config['marks_with_msp_outputs'][0]}.txt"
+FRAGMENTS, TARGETS, COUNTS = config["sampled_site_position"]
+FRAGMENTS = f"position_of_the_sampled_sites/{FRAGMENTS}.bed"
+TARGETS = f"position_of_the_sampled_sites/{TARGETS}"
+MERGED = f"{TARGETS}_merged.bed"
+EDGE_HITS = f"{EDGE['prefix']}_DE_marks.txt"
+DESEQ_HITS = f"{DESEQ['prefix']}_DE_marks.txt"
+CONSENSUS = [f"compares_edgeR_and_DEseq2/{x}" for x in config["edger_vs_deseq2_output"]]
+FINAL = [f"methylated_sites/{x}" for x in config["generated_bed_file_of_DNA_methylations"]]
+
+wildcard_constraints:
+    sample=SAMPLE_PATTERN
+
 
 rule all:
     input:
-        expand("methylated_sites/{generated_bed_file_of_DNA_methylations}", generated_bed_file_of_DNA_methylations=config["generated_bed_file_of_DNA_methylations"])
+        FINAL
+
+
+# Read only the requested sample from the supplied barcode tables. Prefixing
+# the comparison keeps IDs such as 001 and 1 distinct in awk.
+TRIM_COMMAND = r"""
+    exec 2> {log:q}
+    crop=$(awk -v sample={wildcards.sample:q} '
+        ("id" $1 == "id" sample) {{ n++; size=$3 }}
+        END {{
+            sub(/\r$/, "", size)
+            if (n != 1 || size !~ /^[0-9]+$/) exit 1
+            print size
+        }}' {input.barcodes:q}) || {{
+        echo "Expected one barcode length for {wildcards.sample}" >&2
+        exit 1
+    }}
+    trimmomatic SE -threads {threads} {input.reads:q} {output:q} \
+        ILLUMINACLIP:{input.adapters:q}:2:30:6 {params.quality} HEADCROP:"$crop" MINLEN:20
+"""
+
 
 rule barcode_removing:
     input:
-        expand("{barcodes_files}", barcodes_files=config["barcodes_files"]),
-        expand("{adapters_file}", adapters_file=config["adapters_file"]),
-        expand("{fastq}.FASTQ", fastq=config["fastq"])
-    threads: config["available_cores"]
+        barcodes=config["barcodes_files"],
+        adapters=config["adapters_file"],
+        reads="{sample}.FASTQ"
     output:
-        expand("{fastq}.without_barcodes_and_adapters.fq", fastq=config["fastq"])
-    shell:
-        """
-        # defines the input files
+        TRIM
+    params:
+        quality=""
+    threads: CORES
+    log: "logs/barcode_removing/{sample}.log"
+    shell: TRIM_COMMAND
 
-        barcode_file1={input[0]}
-        barcode_file2={input[1]}
-        adapters_file={input[2]}
 
-        # execute using the two sets of barcodes
+rule trimmomatic_individual_libraries:
+    input:
+        barcodes=config["barcodes_files"],
+        adapters=config["adapters_file"],
+        reads="{sample}.FASTQ"
+    output:
+        QC_TRIM
+    params:
+        quality="SLIDINGWINDOW:5:25"
+    threads: CORES
+    log: "logs/trimmomatic_individual_libraries/{sample}.log"
+    shell: TRIM_COMMAND
 
-        while read FILE barcode_sequence barcode_size
-        do
-        trimmomatic SE -threads {threads} $FILE.FASTQ $FILE.without_barcodes_and_adapters.fq ILLUMINACLIP:$adapters_file:2:30:6 HEADCROP:$barcode_size MINLEN:20
-        done < "$barcode_file1"
-
-        while read FILE barcode_sequence barcode_size
-        do
-        trimmomatic SE -threads {threads} $FILE.FASTQ $FILE.without_barcodes_and_adapters.fq ILLUMINACLIP:$adapters_file:2:30:6 HEADCROP:$barcode_size MINLEN:20
-        done < "$barcode_file2"
-
-        """
 
 rule fastqc:
     input:
-        expand("{fastq}.without_barcodes_and_adapters.fq", fastq=config["fastq"])
+        expand(TRIM, sample=SAMPLES)
     output:
-        expand("fastqc_after_trimming/{fastq}.without_barcodes_and_adapters_fastqc.html", fastq=config["fastq"]),
-        expand("fastqc_after_trimming/{fastq}.without_barcodes_and_adapters_fastqc.zip", fastq=config["fastq"])
+        expand("fastqc_after_trimming/{sample}.without_barcodes_and_adapters_fastqc.{ext}",
+               sample=SAMPLES, ext=["html", "zip"])
+    log: "logs/fastqc.log"
     shell:
-        """
-        fastqc *.fq
-        mv *fastqc.zip fastqc_after_trimming
-        mv *fastqc.html fastqc_after_trimming
-        """
+        "exec 2> {log:q}; "
+        "fastqc --outdir fastqc_after_trimming {input:q}"
+
+
+rule fastqc_individual_libraries:
+    input:
+        expand(QC_TRIM, sample=SAMPLES)
+    output:
+        expand("fastqc_after_trimming/{sample}.without_barc_and_adapt_plus_qc_fastqc.{ext}",
+               sample=SAMPLES, ext=["html", "zip"])
+    log: "logs/fastqc_individual_libraries.log"
+    shell:
+        "exec 2> {log:q}; "
+        "fastqc --outdir fastqc_after_trimming {input:q}"
+
 
 rule combining_samples:
     input:
-        expand("{fastq}.without_barcodes_and_adapters.fq", fastq=config["fastq"])
+        expand(TRIM, sample=SAMPLES)
     output:
-        expand("{combining_samples}", combining_samples=config["combining_samples"])
+        config["combining_samples"]
+    log: "logs/combining_samples.log"
     shell:
-        "cat {input} > {output}"
+        "exec 2> {log:q}; "
+        "cat {input:q} > {output:q}"
+
+
+rule bowtie2_index:
+    input:
+        config["reference_genome"]
+    output:
+        directory(INDEX)
+    threads: CORES
+    log: "logs/bowtie2_index.log"
+    shell:
+        "mkdir -p {output:q} && bowtie2-build -f --threads {threads} {input:q} {output:q}/ref > {log:q} 2>&1"
+
+
+# Reuse the same index and scoring for the pool and every library. Each pass
+# considers only reads that did not align at the preceding stringency.
+ALIGN_COMMAND = r"""
+    exec 2> {log:q}
+    common=(-p {threads} -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront
+            --end-to-end --no-unal -x {input.index:q}/ref)
+    penalties=(--mp 2 --np 10 --rdg 10 --rfg 10)
+    bowtie2 "${{common[@]}}" --score-min L,0,0 \
+        --un {output.fq[0]:q} -U {input.reads:q} -S {output.sam[0]:q}
+    bowtie2 "${{common[@]}}" "${{penalties[@]}}" --score-min L,-2,0 \
+        --un {output.fq[1]:q} -U {output.fq[0]:q} -S {output.sam[1]:q}
+    bowtie2 "${{common[@]}}" "${{penalties[@]}}" --score-min L,-4,0 \
+        --un {output.fq[2]:q} -U {output.fq[1]:q} -S {output.sam[2]:q}
+    bowtie2 "${{common[@]}}" "${{penalties[@]}}" --score-min L,-6,0 \
+        --un {output.fq[3]:q} -U {output.fq[2]:q} -S {output.sam[3]:q}
+"""
+
 
 rule mapping:
     input:
-        expand("{reference_genome}", reference_genome=config["reference_genome"]),
-        expand("{combining_samples}", combining_samples=config["combining_samples"])
-    conda: "bowtie2.yaml" 
-    threads: config["available_cores"]
+        index=INDEX,
+        reads=config["combining_samples"]
     output:
-        expand("mapping/{mapping}.fq", mapping=config["mapping"]["fastq"]),
-        expand("mapping/{mapping}.sam", mapping=config["mapping"]["sam"])
-    shell:
-        """
+        fq=expand("mapping/{name}.fq", name=MAPPING["fastq"]),
+        sam=expand("mapping/{name}.sam", name=MAPPING["sam"])
+    threads: CORES
+    log: "logs/mapping.log"
+    shell: ALIGN_COMMAND
 
-            base=$(basename {input[0]} ".fa")
 
-            bowtie2-build -f --threads {threads} {input[0]} $base
-
-            bowtie2 -p {threads} -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront --end-to-end --no-unal --score-min L,0,0 -x $base --un {output[0]} -U {input[1]} -S {output[4]}
-
-            bowtie2 -p {threads} -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront --end-to-end --no-unal --mp 2 --np 10 --rdg 10 --rfg 10 --score-min L,-2,0 -x $base --un {output[1]} -U {output[0]} -S {output[5]}
-
-            bowtie2 -p {threads} -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront --end-to-end --no-unal --mp 2 --np 10 --rdg 10 --rfg 10 --score-min L,-4,0 -x $base --un {output[2]} -U {output[1]} -S {output[6]}
-
-            bowtie2 -p {threads} -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront --end-to-end --no-unal --mp 2 --np 10 --rdg 10 --rfg 10 --score-min L,-6,0 -x $base --un {output[3]} -U {output[2]} -S {output[7]}
-
-        """
-
-rule extracts_single_mapping_reads:
+rule mapping_individual_libraries:
     input:
-        expand("mapping/{mapping}.sam", mapping=config["mapping"]["sam"])
-    threads: config["available_cores"]
+        index=INDEX,
+        reads=QC_TRIM
     output:
-        expand("mapping/{mapping}.single_map.sam", mapping=config["mapping"]["sam"])
-    shell:
-        """
+        fq=expand("mapping/{{sample}}_{name}.fq", name=MAPPING["fastq"]),
+        sam=expand("mapping/{{sample}}{suffix}.sam", suffix=MAPPING["sam_samples"])
+    threads: CORES
+    log: "logs/mapping_individual_libraries/{sample}.log"
+    shell: ALIGN_COMMAND
 
-            for sample in `ls mapping/*.sam`
-            do
-            base=$(basename $sample \".sam\")
 
-            samtools view -@ {threads} -h mapping/${{base}}.sam | grep -v \"XS:i:\" > mapping/${{base}}.single_map.sam
-            done
-
-        """
-
-rule sam_to_bam:
+rule sort_unique_alignments:
     input:
-        expand("mapping/{mapping}.single_map.sam", mapping=config["mapping"]["sam"]),
-    threads: config["available_cores"]
+        "mapping/{alignment}.sam"
     output:
-        expand("mapping/{mapping}.single_map.bam", mapping=config["mapping"]["sam"])
+        "mapping/{alignment}.single_map.bam"
+    threads: CORES
+    log: "logs/sort_unique_alignments/{alignment}.log"
     shell:
-        """
+        "exec 2> {log:q}; "
+        "samtools view -u -F 0x904 -e '!exists([XS])' {input:q} | "
+        "samtools sort -@ {threads} -o {output:q} -"
 
-            for sample in `ls mapping/*single_map.sam`
-            do
-
-            base=$(basename $sample \".sam\")
-
-            samtools view -@ {threads} -b mapping/${{base}}.sam > mapping/${{base}}.bam
-            samtools sort -@ {threads} mapping/${{base}}.bam > mapping/tmp.bam
-
-            mv mapping/tmp.bam mapping/${{base}}.bam
-            done
-
-        """
 
 rule merge_bam:
     input:
-        expand("mapping/{mapping}.single_map.bam", mapping=config["mapping"]["sam"])
-    threads: config["available_cores"]
+        expand("mapping/{name}.single_map.bam", name=MAPPING["sam"])
     output:
-        expand("mapping/{combine_bam}", combine_bam=config["combine_bam"])
+        POOL_BAM
+    threads: CORES
+    log: "logs/merge_bam.log"
     shell:
-        """
+        "exec 2> {log:q}; "
+        "samtools merge -@ {threads} -f {output:q} {input:q}"
 
-            samtools merge -@ {threads} -f {output[0]} {input[0]} {input[1]} {input[2]} {input[3]}
-            samtools sort -@ {threads} {output[0]} > mapping/temp.bam
 
-            mv mapping/temp.bam {output[0]}
+rule merge_bam_individual_libraries:
+    input:
+        expand("mapping/{{sample}}{suffix}.single_map.bam", suffix=MAPPING["sam_samples"])
+    output:
+        BAM
+    threads: CORES
+    log: "logs/merge_bam_individual_libraries/{sample}.log"
+    shell:
+        "exec 2> {log:q}; "
+        "samtools merge -@ {threads} -f {output:q} {input:q}"
 
-        """
 
 rule bam_to_bed:
     input:
-        expand("mapping/{combine_bam}", combine_bam=config["combine_bam"])
+        POOL_BAM
     output:
-        expand("bed_files/{bed_name}", bed_name=config["bam_to_bed"]["bed_name"])
+        READ_BED
+    log: "logs/bam_to_bed.log"
     shell:
-        """
-            #conversion from bam to bed
+        "exec 2> {log:q}; "
+        r"""bedtools bamtobed -i {input:q} | awk 'BEGIN{{OFS="\t"}} {{$4="read_"$4; print}}' > {output:q}"""
 
-            #Deletes intermediate files
-
-            #rm mapping/*.sam
-            #rm mapping/*map.bam
-
-            bamToBed -i {input[0]} > {output[0]}
-            bedtools sort -i {output[0]} > tmp.bed
-            mv tmp.bed {output[0]}
-
-        """
 
 rule find_the_find_methylation_sites_position:
     input:
@@ -233,159 +334,6 @@ rule finds_unique_positions:
 
             awk 'BEGIN{{OFS="\t"}}; {{name="MS-DArT_site_"NR; print $1,$2,$3,name,$5,$6,$8}}' {output[2]} > temp.bed
             mv temp.bed {output[2]}
-        """
-
-rule trimmomatic_individual_libraries:
-    input:
-        expand("{barcodes_files}", barcodes_files=config["barcodes_files"]),
-        expand("{adapters_file}", adapters_file=config["adapters_file"]),
-        expand("{fastq}.FASTQ", fastq=config["fastq"])
-    threads: config["available_cores"]
-    output:
-        expand("{fastq}.without_barc_and_adapt_plus_qc.fq", fastq=config["fastq"])
-    shell:
-        """
-
-            # defines the input files
-
-            barcode_file1={input[0]}
-            barcode_file2={input[1]}
-            adapters_file={input[2]}
-
-            # execute using the two sets of barcodes
-
-            while read FILE barcode_sequence barcode_size
-            do
-            trimmomatic SE -threads {threads} $FILE.FASTQ $FILE.without_barc_and_adapt_plus_qc.fq ILLUMINACLIP:$adapters_file:2:30:6 SLIDINGWINDOW:5:25 HEADCROP:$barcode_size MINLEN:20
-            done < "$barcode_file1"
-
-            while read FILE barcode_sequence barcode_size
-            do
-            trimmomatic SE -threads {threads} $FILE.FASTQ $FILE.without_barc_and_adapt_plus_qc.fq ILLUMINACLIP:$adapters_file:2:30:6 SLIDINGWINDOW:5:25 HEADCROP:$barcode_size MINLEN:20
-            done < "$barcode_file2"
-        """
-
-rule fastqc_individual_libraries:
-    input:
-        expand("{fastq}.without_barc_and_adapt_plus_qc.fq", fastq=config["fastq"])
-    output:
-        expand("fastqc_after_trimming/{fastq}.without_barc_and_adapt_plus_qc_fastqc.html", fastq=config["fastq"]),
-        expand("fastqc_after_trimming/{fastq}.without_barc_and_adapt_plus_qc_fastqc.zip", fastq=config["fastq"])
-    shell:
-        "fastqc *_qc.fq;"
-        "mv *fastqc.zip fastqc_after_trimming;"
-        "mv *fastqc.html fastqc_after_trimming"
-
-rule mapping_individual_libraries:
-    input:
-        expand("{reference_genome}", reference_genome=config["reference_genome"]),
-        expand("{fastq}.without_barc_and_adapt_plus_qc.fq", fastq=config["fastq"])
-    conda: "bowtie2.yaml" 
-    threads: config["available_cores"]
-    output:
-        expand("mapping/{fastq}_{map}.fq", fastq=config["fastq"], map=config["mapping"]["fastq"]),
-        expand("mapping/{fastq}{sam_samples}.sam", fastq=config["fastq"], sam_samples=config["mapping"]["sam_samples"])
-    shell:
-        """
-
-            base=$(basename {input[0]} ".fa")
-
-            bowtie2-build -f --threads {threads} {input[0]} $base
-
-        # 0 mismatch
-        for sample in `ls ./*_qc.fq`
-        do
-
-        base=$(basename $sample ".without_barc_and_adapt_plus_qc.fq")
-        echo $base
-        bowtie2 -p {threads} -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront --end-to-end --no-unal --score-min L,0,0 -x Egrandis_297_v2.0.softmasked --un mapping/${{base}}_no_mapped_mm0.fq -U $sample -S mapping/${{base}}_mm0.sam
-
-        done
-
-        #1 mismatch
-        for sample in `ls mapping/*_no_mapped_mm0.fq`
-        do
-        base=$(basename $sample "_no_mapped_mm0.fq")
-
-        echo $base
-        bowtie2 -p {threads} -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront --end-to-end --no-unal --mp 2 --np 10 --rdg 10 --rfg 10 --score-min L,-2,0 -x Egrandis_297_v2.0.softmasked --un mapping/${{base}}_no_mapped_mm1.fq -U mapping/${{base}}_no_mapped_mm0.fq -S mapping/${{base}}_mm1.sam
-        done
-
-        #2 mismatches
-        for sample in `ls mapping/*_no_mapped_mm1.fq`
-        do
-        base=$(basename $sample "_no_mapped_mm1.fq")
-        echo $base
-        bowtie2 -p {threads} -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront --end-to-end --no-unal --mp 2 --np 10 --rdg 10 --rfg 10 --score-min L,-4,0 -x Egrandis_297_v2.0.softmasked --un mapping/${{base}}_no_mapped_mm2.fq -U mapping/${{base}}_no_mapped_mm1.fq -S mapping/${{base}}_mm2.sam
-        done
-
-        #3 mismatches
-        for sample in `ls mapping/*_no_mapped_mm2.fq`
-        do
-        base=$(basename $sample "_no_mapped_mm2.fq")
-
-        echo $base
-        bowtie2 -p {threads} -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront --end-to-end --no-unal --mp 2 --np 10 --rdg 10 --rfg 10 --score-min L,-6,0 -x Egrandis_297_v2.0.softmasked --un mapping/${{base}}_no_mapped_mm3.fq -U mapping/${{base}}_no_mapped_mm2.fq -S mapping/${{base}}_mm3.sam
-        done
-
-        """
-
-rule extracts_single_mapping_reads_individual_libraries:
-    input:
-        expand("mapping/{fastq}{sam_samples}.sam", fastq=config["fastq"], sam_samples=config["mapping"]["sam_samples"])
-    threads: config["available_cores"]
-    output:
-        expand("mapping/{fastq}{sam_samples}.single_map.sam", fastq=config["fastq"], sam_samples=config["mapping"]["sam_samples"])
-    shell:
-        """
-            for sample in `ls mapping/*.sam`
-            do
-            base=$(basename $sample \".sam\")
-
-            samtools view -@ {threads} -h mapping/${{base}}.sam | grep -v \"XS:i:\" > mapping/${{base}}.single_map.sam
-            done
-
-        """
-
-rule sam_to_bam_individual_libraries:
-    input:
-        expand("mapping/{fastq}{sam_samples}.single_map.sam", fastq=config["fastq"], sam_samples=config["mapping"]["sam_samples"])
-    threads: config["available_cores"]
-    output:
-        expand("mapping/{fastq}{sam_samples}.single_map.bam", fastq=config["fastq"], sam_samples=config["mapping"]["sam_samples"])
-    shell:
-        """
-
-            for sample in `ls mapping/*single_map.sam`
-            do
-            base=$(basename $sample \".sam\")
-            samtools view -@ {threads} -b mapping/${{base}}.sam > mapping/${{base}}.bam
-            samtools sort -@ {threads} mapping/${{base}}.bam > mapping/tmp.bam
-            mv mapping/tmp.bam mapping/${{base}}.bam
-            done
-
-        """
-
-rule merge_bam_individual_libraries:
-    input:
-        expand("mapping/{fastq}{sam_samples}.single_map.bam", fastq=config["fastq"], sam_samples=config["mapping"]["sam_samples"])
-    threads: config["available_cores"]
-    output:
-        expand("mapping/{fastq}_combined.bam", fastq=config["fastq"])
-    shell:
-        """
-
-            for sample in `ls mapping/*_mm0.single_map.bam`
-            do
-            base=$(basename $sample "_mm0.single_map.bam")
-
-            samtools merge -@ {threads} -f mapping/${{base}}_combined.bam mapping/${{base}}_mm0.single_map.bam mapping/${{base}}_mm1.single_map.bam mapping/${{base}}_mm2.single_map.bam mapping/${{base}}_mm3.single_map.bam
-
-            samtools sort -@ {threads} mapping/${{base}}_combined.bam > tmp.bam
-            mv tmp.bam mapping/${{base}}_combined.bam
-
-            done
-
         """
 
 rule prepare_featureCounts_input:
@@ -472,7 +420,7 @@ rule executes_edgeR:
         expand("{methylatio_site_output}.csv", methylatio_site_output=config["sampled_site_position"])[2],
         min_msp_script="filter_min_msp.R"
     params:
-        min_msp_mode=min_msp_mode,
+        min_msp_mode=MODE,
         samples_from_ms_insenstive=expand("{samples_from_ms_insenstive}", samples_from_ms_insenstive=config["samples_from_ms_insenstive"]),
         Grouping_var=expand("{Grouping_var}", Grouping_var=config["Grouping_var"]),
         prefix=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["prefix"]),
@@ -490,7 +438,7 @@ rule executes_DEseq2:
         expand("{methylatio_site_output}.csv", methylatio_site_output=config["sampled_site_position"])[2],
         min_msp_script="filter_min_msp.R"
     params:
-        min_msp_mode=min_msp_mode,
+        min_msp_mode=MODE,
         samples_from_ms_insenstive=expand("{samples_from_ms_insenstive}", samples_from_ms_insenstive=config["samples_from_ms_insenstive"]),
         Grouping_var=expand("{Grouping_var}", Grouping_var=config["Grouping_var"]),
         prefix=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["prefix"]),
